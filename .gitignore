@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.env
+.venv/
+kaggle.json
+*.pem
+*.key
+*.pt
+*.pth
+metrics.json
+classes.json
+*.log
+secrets/

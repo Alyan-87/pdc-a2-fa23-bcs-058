@@ -1,0 +1,19 @@
+{
+  "id": "<kaggle-username>/fa23-bcs-058-food101",
+  "title": "FA23-BCS-058 Food-101 training",
+  "code_file": "train.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": [
+    "dansbecker/food-101",
+    "<kaggle-username>/<splits-dataset-slug>",
+    "<kaggle-username>/<batch-dataset-slug>",
+    "<kaggle-username>/<checkpoint-dataset-slug>"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
