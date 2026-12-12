@@ -16,6 +16,7 @@ config/fa23-bcs-058.json   Instructor-provided split configuration
 split.py                   Unmodified assignment split script
 data/                      Batch CSVs pushed by Jenkins/grader
 kaggle/Food101_Training_Notebook.ipynb  Snapshot of the successful Kaggle notebook
+kaggle/splits/             Exact train/test ID lists used by the notebook
 kaggle/train.py            Standalone training equivalent for the notebook
 kaggle/kernel-metadata.json Kaggle notebook metadata for Jenkins retraining
 app/main.py                /accuracy and /predict API
@@ -34,8 +35,12 @@ the notebook saved on Kaggle.
 The notebook uses `dansbecker/food-101`, `food101-batches`, and `food101-ckpt`.
 It locates `split_train.txt` and `split_test.txt` among the attached inputs,
 trains on 70,700 IDs, and evaluates on 20,200 IDs. Keep the instructor-reserved
-10% unused. The private dataset IDs in `kaggle/kernel-metadata.json` and Jenkins
-must match the datasets in your Kaggle account.
+10% unused. The exact ID lists used are included in
+`kaggle/splits/split_train.txt` and `kaggle/splits/split_test.txt`; keep these
+files in the private `food101-batches` dataset so the notebook can find them.
+Jenkins preserves them when it versions that dataset with a new batch CSV. The
+private dataset IDs in `kaggle/kernel-metadata.json` and Jenkins must match the
+datasets in your Kaggle account.
 
 The notebook writes `model.pt` and `metrics.json` to `/kaggle/working`.
 `metrics.json` includes the ordered 101-class list used by the model, so a
