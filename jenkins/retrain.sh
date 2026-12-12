@@ -5,8 +5,6 @@ set -eu
 : "${KAGGLE_BATCH_DATASET:?Set owner/slug for the private batch dataset}"
 : "${KAGGLE_CHECKPOINT_DATASET:?Set owner/slug for the private checkpoint dataset}"
 : "${KAGGLE_KERNEL_ID:?Set owner/kernel-slug for the Kaggle training kernel}"
-: "${KAGGLE_ACCELERATOR_FLAG:?Set the accelerator flag supported by kaggle kernels push --help}"
-: "${KAGGLE_ACCELERATOR_VALUE:?Set the supported T4 x2 accelerator value}"
 : "${DOCKERHUB_USR:?Bind Docker Hub username as a Jenkins credential}"
 : "${DOCKERHUB_PSW:?Bind Docker Hub token as a Jenkins credential}"
 : "${BUILD_NUMBER:?Jenkins must provide BUILD_NUMBER}"
@@ -49,7 +47,52 @@ trap 'rm -rf "$tmp_root"' EXIT HUP INT TERM
 batch_dir="$tmp_root/batch"
 output_dir="$tmp_root/output"
 checkpoint_dir="$tmp_root/checkpoint"
-mkdir -p "$batch_dir" "$output_dir" "$checkpoint_dir"
+remote_dir="$tmp_root/remote-kernel"
+mkdir -p "$batch_dir" "$output_dir" "$checkpoint_dir" "$remote_dir"
+
+kaggle kernels pull "$KAGGLE_KERNEL_ID" -p "$remote_dir"
+python3 - "$remote_dir" kaggle/kernel-metadata.json "$KAGGLE_KERNEL_ID" \
+    "$KAGGLE_BATCH_DATASET" "$KAGGLE_CHECKPOINT_DATASET" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+remote_dir, local_metadata_path = map(Path, sys.argv[1:3])
+kernel_id, batch_dataset, checkpoint_dataset = sys.argv[3:]
+with local_metadata_path.open(encoding="utf-8") as file:
+    local_metadata = json.load(file)
+if local_metadata.get("id") != kernel_id:
+    raise SystemExit("KAGGLE_KERNEL_ID differs from local metadata; refusing to push.")
+if not {batch_dataset, checkpoint_dataset}.issubset(set(local_metadata.get("dataset_sources", []))):
+    raise SystemExit("Configured datasets differ from local metadata; refusing to push.")
+remote_metadata_path = remote_dir / "kernel-metadata.json"
+with remote_metadata_path.open(encoding="utf-8") as file:
+    remote_metadata = json.load(file)
+
+for key in ("id", "code_file", "language", "kernel_type", "is_private",
+            "enable_gpu", "enable_internet", "machine_shape"):
+    if local_metadata.get(key) != remote_metadata.get(key):
+        raise SystemExit(f"Kaggle kernel metadata differs for {key}; refusing to push.")
+for key in ("dataset_sources", "competition_sources", "kernel_sources", "model_sources"):
+    if sorted(local_metadata.get(key, [])) != sorted(remote_metadata.get(key, [])):
+        raise SystemExit(f"Kaggle kernel metadata differs for {key}; refusing to push.")
+
+local_notebook = Path("kaggle") / local_metadata["code_file"]
+remote_notebook = remote_dir / remote_metadata["code_file"]
+def code_cells(path):
+    with path.open(encoding="utf-8") as file:
+        notebook = json.load(file)
+    return [
+        "".join(cell.get("source", []))
+        for cell in notebook.get("cells", [])
+        if cell.get("cell_type") == "code"
+    ]
+
+if code_cells(local_notebook) != code_cells(remote_notebook):
+    raise SystemExit("Notebook code differs from Kaggle; refusing to push.")
+PY
+
+kaggle datasets download "$KAGGLE_BATCH_DATASET" -p "$batch_dir" --unzip
 cp "$batch_file" "$batch_dir/"
 
 cat > "$batch_dir/dataset-metadata.json" <<EOF
@@ -79,8 +122,7 @@ while :; do
     sleep 30
 done
 
-kaggle kernels push -p kaggle/ \
-    "$KAGGLE_ACCELERATOR_FLAG" "$KAGGLE_ACCELERATOR_VALUE"
+kaggle kernels push -p kaggle/
 
 kernel_deadline=$(( $(date +%s) + 2400 ))
 while :; do
@@ -101,7 +143,7 @@ while :; do
 done
 
 kaggle kernels output "$KAGGLE_KERNEL_ID" -p "$output_dir"
-for artifact in model.pt metrics.json classes.json; do
+for artifact in model.pt metrics.json; do
     if [ ! -f "$output_dir/$artifact" ]; then
         echo "Kaggle kernel output is missing $artifact."
         exit 1
@@ -125,13 +167,14 @@ if ! python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > float(sys.argv[2
     exit 0
 fi
 
-cp "$output_dir/model.pt" "$output_dir/metrics.json" "$output_dir/classes.json" .
+cp "$output_dir/model.pt" "$output_dir/metrics.json" .
 printf '%s\n' "$DOCKERHUB_PSW" | docker login --username "$DOCKERHUB_USR" --password-stdin
 docker build -t "$DOCKER_IMAGE:build-$BUILD_NUMBER" -t "$DOCKER_IMAGE:latest" .
 docker push "$DOCKER_IMAGE:build-$BUILD_NUMBER"
 docker push "$DOCKER_IMAGE:latest"
 
-cp "$output_dir/model.pt" "$output_dir/metrics.json" "$output_dir/classes.json" "$checkpoint_dir/"
+kaggle datasets download "$KAGGLE_CHECKPOINT_DATASET" -p "$checkpoint_dir" --unzip
+cp "$output_dir/model.pt" "$output_dir/metrics.json" "$checkpoint_dir/"
 cat > "$checkpoint_dir/dataset-metadata.json" <<EOF
 {
   "title": "FA23-BCS-058 Food-101 checkpoints",

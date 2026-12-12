@@ -16,10 +16,17 @@ DEVICE = torch.device("cpu")
 def load_artifacts():
     with (MODEL_DIR / "metrics.json").open(encoding="utf-8") as file:
         metrics = json.load(file)
-    with (MODEL_DIR / "classes.json").open(encoding="utf-8") as file:
-        class_names = json.load(file)
-    if len(class_names) != 101:
-        raise ValueError("classes.json must contain the 101 Food-101 classes")
+    class_names = metrics.pop("classes", None)
+    if class_names is None:
+        with (MODEL_DIR / "classes.json").open(encoding="utf-8") as file:
+            class_names = json.load(file)
+    if (
+        not isinstance(class_names, list)
+        or len(class_names) != 101
+        or any(not isinstance(name, str) or not name for name in class_names)
+        or len(set(class_names)) != 101
+    ):
+        raise ValueError("Food-101 class names must contain 101 unique labels")
 
     model = models.resnet50(weights=None)
     model.fc = torch.nn.Linear(model.fc.in_features, len(class_names))

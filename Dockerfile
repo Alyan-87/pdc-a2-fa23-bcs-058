@@ -16,7 +16,7 @@ COPY app/requirements.txt /app/requirements.txt
 RUN python -m pip install --no-cache-dir -r /app/requirements.txt
 
 COPY app/main.py /app/main.py
-COPY model.pt metrics.json classes.json /app/
+COPY model.pt metrics.json /app/
 
 EXPOSE 8000
 CMD ["gunicorn", "--bind", "0.0.0.0:8000", "--workers", "1", "--threads", "4", "main:app"]

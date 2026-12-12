@@ -1,294 +1,197 @@
-import csv
-import json
-import os
-import random
-import time
+import os, json, time, csv, random, shutil
+from fnmatch import fnmatch
 from pathlib import Path
-
-import torch
-from PIL import Image
-from torch import nn
-from torch.utils.data import DataLoader, Dataset
+import torch, torch.nn as nn
+from torch.utils.data import Dataset, DataLoader
 from torchvision import models, transforms
+from PIL import Image
+
+# ======================= SETTINGS (change only these) =======================
+STUDENT_ID = 'FA23-BCS-058'   # your roll number
+MODE = 'train'                # 'train' = normal. 'bench' = only time 1 GPU vs 2 GPUs
+QUICK_TEST = False            # True = tiny 2-minute test run (results go to a separate folder)
+EPOCHS_FIRST = 16             # first run: 15 to 20 epochs
+EPOCHS_RETRAIN = 5            # every later run
+IMG_SIZE = 224
+BATCH_PER_GPU = 64            # lower to 32 if you get 'CUDA out of memory'
+EXTRA_FROM_TRAIN = 30000      # old images mixed into every retrain
+SEED = 42
+# ============================================================================
+
+IN, OUT = Path('/kaggle/input'), Path('/kaggle/working')
+OUTDIR = OUT / 'quick_test' if QUICK_TEST else OUT
+MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
+RESIZE = round(IMG_SIZE * 256 / 224)
 
 
-STUDENT_ID = "FA23-BCS-058"
-SEED = 1816618007
-INPUT_ROOT = Path("/kaggle/input")
-OUTPUT_ROOT = Path("/kaggle/working")
-
-# Replace these with the owner/slug values of the three private Kaggle datasets.
-SPLITS_DATASET_SLUG = "<kaggle-username>/<splits-dataset-slug>"
-BATCH_DATASET_SLUG = "<kaggle-username>/<batch-dataset-slug>"
-CHECKPOINT_DATASET_SLUG = "<kaggle-username>/<checkpoint-dataset-slug>"
-
-INITIAL_EPOCHS = 15
-RETRAIN_EPOCHS = 5
-REPLAY_COUNT = 30000
-BATCH_SIZE = 64
-NUM_WORKERS = 2
+def find_food():
+    """Find the folder that contains both images/ and meta/ (the Food-101 dataset)."""
+    for root, dirs, files in os.walk(IN):
+        if 'images' in dirs and 'meta' in dirs:
+            return Path(root)
+        dirs[:] = [d for d in dirs if d != 'images']
+    raise SystemExit('Food-101 not found under /kaggle/input. Did you add dansbecker/food-101 as input?')
 
 
-def dataset_mount(slug):
-    owner, name = slug.split("/", 1)
-    candidates = [
-        INPUT_ROOT / "datasets" / owner / name,
-        INPUT_ROOT / name,
-    ]
-    return next((path for path in candidates if path.is_dir()), None)
+def find_all(pattern):
+    hits = []
+    for root, dirs, files in os.walk(IN):
+        dirs[:] = [d for d in dirs if d not in ('images', 'meta')]
+        hits += [Path(root) / f for f in files if fnmatch(f, pattern)]
+    return sorted(hits)
 
 
-def find_dataset_file(slug, filename):
-    root = dataset_mount(slug)
-    if root is None:
-        return None
-    matches = sorted(root.rglob(filename))
-    return matches[0] if matches else None
+def must_find(pattern):
+    hits = find_all(pattern)
+    if not hits:
+        raise SystemExit(f'{pattern} not found under /kaggle/input. Did you add your own datasets as input?')
+    return hits[-1]
 
 
-def find_food_root():
-    known = [
-        INPUT_ROOT / "datasets" / "dansbecker" / "food-101" / "food-101" / "food-101",
-        INPUT_ROOT / "food-101" / "food-101",
-        INPUT_ROOT / "food-101",
-    ]
-    for path in known:
-        if (path / "meta" / "classes.txt").is_file() and (path / "images").is_dir():
-            return path
-    food_dataset = INPUT_ROOT / "datasets" / "dansbecker" / "food-101"
-    if food_dataset.is_dir():
-        for classes_file in food_dataset.rglob("classes.txt"):
-            if classes_file.parent.name == "meta":
-                root = classes_file.parent.parent
-                if (root / "images").is_dir():
-                    return root
-    raise FileNotFoundError(
-        "Could not find Food-101 root containing meta/classes.txt and images/"
-    )
+train_tf = transforms.Compose([transforms.RandomResizedCrop(IMG_SIZE, scale=(0.6, 1.0)),
+    transforms.RandomHorizontalFlip(), transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
+eval_tf = transforms.Compose([transforms.Resize(RESIZE), transforms.CenterCrop(IMG_SIZE),
+    transforms.ToTensor(), transforms.Normalize(MEAN, STD)])
 
 
-class FoodIds(Dataset):
-    def __init__(self, rows, food_root, class_to_index, transform):
-        self.rows = rows
-        self.food_root = food_root
-        self.class_to_index = class_to_index
-        self.transform = transform
+class Food(Dataset):
+    def __init__(self, items, tf, img_dir):
+        self.items, self.tf, self.img_dir = items, tf, img_dir
 
     def __len__(self):
-        return len(self.rows)
+        return len(self.items)
 
-    def __getitem__(self, index):
-        image_id, label = self.rows[index]
-        image_path = self.food_root / "images" / f"{image_id}.jpg"
-        with Image.open(image_path) as source:
-            image = source.convert("RGB")
-        return self.transform(image), self.class_to_index[label]
+    def __getitem__(self, i):
+        iid, y = self.items[i]
+        img = Image.open(self.img_dir / (iid + '.jpg')).convert('RGB')
+        return self.tf(img), y
 
 
-def rows_from_ids(path):
-    rows = []
-    for image_id in path.read_text(encoding="utf-8").splitlines():
-        image_id = image_id.strip()
-        if image_id:
-            rows.append((image_id, image_id.split("/", 1)[0]))
-    return rows
+def make_loader(items, tf, img_dir, n_gpus, train, bs=None):
+    bs = bs or BATCH_PER_GPU * max(1, n_gpus)
+    return DataLoader(Food(items, tf, img_dir), batch_size=bs, shuffle=train, drop_last=train,
+                      num_workers=4, pin_memory=True, persistent_workers=True)
 
 
-def rows_from_batch(path):
-    rows = []
-    with path.open(newline="", encoding="utf-8") as file:
-        for row in csv.DictReader(file):
-            image_id = row["image_id"].strip()
-            label = row["label"].strip()
-            if image_id and label:
-                rows.append((image_id.removesuffix(".jpg"), label))
-    if not rows:
-        raise ValueError(f"No labeled rows found in batch file: {path}")
-    return rows
+def build(n_classes, state=None):
+    m = models.resnet50(weights=None if state else models.ResNet50_Weights.IMAGENET1K_V2)
+    m.fc = nn.Linear(m.fc.in_features, n_classes)
+    if state:
+        m.load_state_dict(state)
+    return m
 
 
-def make_loader(rows, food_root, class_to_index, transform, shuffle):
-    dataset = FoodIds(rows, food_root, class_to_index, transform)
-    return DataLoader(
-        dataset,
-        batch_size=BATCH_SIZE,
-        shuffle=shuffle,
-        num_workers=NUM_WORKERS,
-        pin_memory=True,
-        persistent_workers=NUM_WORKERS > 0,
-    )
+def run_epochs(model, loader, epochs, lr, n_gpus):
+    model.cuda()
+    net = nn.DataParallel(model, device_ids=list(range(n_gpus))) if n_gpus > 1 else model
+    opt = torch.optim.AdamW(net.parameters(), lr=lr, weight_decay=1e-4)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * len(loader), pct_start=0.1)
+    scaler = torch.amp.GradScaler('cuda')
+    crit = nn.CrossEntropyLoss(label_smoothing=0.1)
+    times = []
+    for ep in range(epochs):
+        net.train(); t0 = time.time(); tot = n = 0
+        for x, y in loader:
+            x, y = x.cuda(non_blocking=True), y.cuda(non_blocking=True)
+            opt.zero_grad(set_to_none=True)
+            with torch.autocast('cuda', dtype=torch.float16):
+                loss = crit(net(x), y)
+            scaler.scale(loss).backward(); scaler.step(opt); scaler.update(); sched.step()
+            tot += loss.item() * len(y); n += len(y)
+        times.append(time.time() - t0)
+        print(f'epoch {ep + 1}/{epochs}  loss {tot / n:.4f}  time {times[-1]:.1f}s', flush=True)
+    return times
 
 
-def evaluate(model, loader, device):
-    model.eval()
-    correct = 0
-    total = 0
-    with torch.inference_mode():
-        for images, labels in loader:
-            images = images.to(device, non_blocking=True)
-            labels = labels.to(device, non_blocking=True)
-            predictions = model(images).argmax(dim=1)
-            correct += (predictions == labels).sum().item()
-            total += labels.size(0)
-    return correct / total if total else 0.0
+@torch.no_grad()
+def evaluate(model, loader, n_gpus):
+    net = nn.DataParallel(model, device_ids=list(range(n_gpus))) if n_gpus > 1 else model
+    net.cuda().eval(); ok = n = 0
+    for x, y in loader:
+        with torch.autocast('cuda', dtype=torch.float16):
+            pred = net(x.cuda()).argmax(1).cpu()
+        ok += (pred == y).sum().item(); n += len(y)
+    return ok / n
 
 
 def main():
-    random.seed(SEED)
-    torch.manual_seed(SEED)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(SEED)
+    random.seed(SEED); torch.manual_seed(SEED)
+    OUTDIR.mkdir(parents=True, exist_ok=True)
+    n_gpus = torch.cuda.device_count()
+    print('GPU COUNT:', n_gpus, [torch.cuda.get_device_name(i) for i in range(n_gpus)], flush=True)
+    if n_gpus == 0:
+        raise SystemExit('No GPU found. In Session options choose Accelerator: GPU T4 x2.')
+    food = find_food(); img_dir = food / 'images'
+    print('Food-101 folder:', food, flush=True)
+    classes = sorted(l.strip() for l in open(food / 'meta' / 'classes.txt') if l.strip())
+    c2i = {c: i for i, c in enumerate(classes)}
 
-    gpu_count = torch.cuda.device_count()
-    print(f"Visible GPU count: {gpu_count}")
-    for index in range(gpu_count):
-        print(f"GPU {index}: {torch.cuda.get_device_name(index)}")
-    if gpu_count == 0:
-        raise RuntimeError("Enable a Kaggle GPU accelerator before running training.")
+    def items_from(path):
+        ids = [l.strip() for l in open(path) if l.strip()]
+        return ids, [(i, c2i[i.split('/')[0]]) for i in ids]
 
-    food_root = find_food_root()
-    train_file = find_dataset_file(SPLITS_DATASET_SLUG, "train.txt")
-    test_file = find_dataset_file(SPLITS_DATASET_SLUG, "test.txt")
-    if train_file is None or test_file is None:
-        raise FileNotFoundError(
-            "The private splits dataset must contain train.txt and test.txt. "
-            "Set SPLITS_DATASET_SLUG to its owner/slug."
-        )
+    train_ids, train_items = items_from(must_find('split_train.txt'))
+    test_ids, test_items = items_from(must_find('split_test.txt'))
+    print('train images:', len(train_items), ' test images:', len(test_items), flush=True)
 
-    classes = [
-        line.strip()
-        for line in (food_root / "meta" / "classes.txt").read_text(
-            encoding="utf-8"
-        ).splitlines()
-        if line.strip()
-    ]
-    class_to_index = {name: index for index, name in enumerate(classes)}
+    if MODE == 'bench':
+        sub, res = random.Random(0).sample(train_items, 20000), {}
+        for g in (1, 2):
+            if g > n_gpus:
+                continue
+            for rep in range(2):   # pass 1 warms the file cache, pass 2 is the one we report
+                t = run_epochs(build(len(classes)), make_loader(sub, train_tf, img_dir, g, True), 1, 3e-4, g)[0]
+            res[f'{g}_gpu_seconds_per_epoch_on_20000_images'] = round(t, 1)
+        if len(res) == 2:
+            a, b = res.values()
+            res['speedup_2gpu_vs_1gpu'] = round(a / b, 2)
+        json.dump(res, open(OUTDIR / 'bench.json', 'w'), indent=1)
+        print('BENCH RESULT:', res)
+        return
 
-    train_rows = rows_from_ids(train_file)
-    test_rows = rows_from_ids(test_file)
-    checkpoint_file = find_dataset_file(CHECKPOINT_DATASET_SLUG, "model.pt")
-    old_metrics_file = find_dataset_file(CHECKPOINT_DATASET_SLUG, "metrics.json")
-    is_retraining = checkpoint_file is not None
+    if QUICK_TEST:
+        train_items = random.sample(train_items, 2000)
+        test_items = random.sample(test_items, 1000)
+        print('QUICK TEST: tiny data, 1 epoch. Results go to', OUTDIR, flush=True)
+    epochs_first = 1 if QUICK_TEST else EPOCHS_FIRST
+    epochs_retrain = 1 if QUICK_TEST else EPOCHS_RETRAIN
 
-    if is_retraining:
-        batch_root = dataset_mount(BATCH_DATASET_SLUG)
-        batch_files = (
-            sorted(batch_root.rglob("batch_*.csv")) if batch_root is not None else []
-        )
-        if not batch_files:
-            raise FileNotFoundError(
-                "Checkpoint exists but no batch_*.csv is mounted from the batch dataset."
-            )
-        batch_file = batch_files[-1]
-        batch_rows = rows_from_batch(batch_file)
-        if len(train_rows) > REPLAY_COUNT:
-            replay_rows = random.Random(SEED).sample(train_rows, REPLAY_COUNT)
-        else:
-            replay_rows = train_rows
-        training_rows = batch_rows + replay_rows
-        epochs = RETRAIN_EPOCHS
-        print(
-            f"Retraining from {checkpoint_file.name} on {len(batch_rows)} batch "
-            f"rows plus {len(replay_rows)} replay rows for {epochs} epochs."
-        )
+    ckpt = find_all('model.pt'); prev = find_all('metrics.json')
+    first = not ckpt
+    t0 = time.time()
+    if first:
+        print('FIRST RUN: training from ImageNet weights', flush=True)
+        batch_name = 'none'
+        model = build(len(classes))
+        run_epochs(model, make_loader(train_items, train_tf, img_dir, n_gpus, True), epochs_first, 3e-4, n_gpus)
     else:
-        batch_file = None
-        training_rows = train_rows
-        epochs = INITIAL_EPOCHS
-        print(f"Initial training on {len(training_rows)} training IDs for {epochs} epochs.")
+        print('RETRAIN: loading', ckpt[-1], flush=True)
+        model = build(len(classes), torch.load(ckpt[-1], map_location='cpu'))
+        csv_path = must_find('batch_*.csv')
+        batch_name = csv_path.stem
+        rows = [(r['image_id'].strip(), r['label'].strip()) for r in csv.DictReader(open(csv_path))]
+        batch = [(i, c2i[l]) for i, l in rows if l in c2i and (img_dir / (i + '.jpg')).exists()]
+        extra = random.Random().sample(train_items, min(EXTRA_FROM_TRAIN, len(train_items)))
+        print('batch file:', batch_name, ' rows used:', len(batch), 'of', len(rows), ' + old images:', len(extra), flush=True)
+        run_epochs(model, make_loader(batch + extra, train_tf, img_dir, n_gpus, True), epochs_retrain, 5e-5, n_gpus)
+    minutes = round((time.time() - t0) / 60, 1)
 
-    unknown_labels = sorted(
-        {label for _, label in training_rows + test_rows if label not in class_to_index}
-    )
-    if unknown_labels:
-        raise ValueError(f"Unknown Food-101 labels: {unknown_labels[:10]}")
-
-    train_transform = transforms.Compose(
-        [
-            transforms.RandomResizedCrop(224),
-            transforms.RandomHorizontalFlip(),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],
-                std=[0.229, 0.224, 0.225],
-            ),
-        ]
-    )
-    test_transform = transforms.Compose(
-        [
-            transforms.Resize(256),
-            transforms.CenterCrop(224),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],
-                std=[0.229, 0.224, 0.225],
-            ),
-        ]
-    )
-    train_loader = make_loader(
-        training_rows, food_root, class_to_index, train_transform, shuffle=True
-    )
-    test_loader = make_loader(
-        test_rows, food_root, class_to_index, test_transform, shuffle=False
-    )
-
-    device = torch.device("cuda")
-    base_model = models.resnet50(
-        weights=None if is_retraining else models.ResNet50_Weights.DEFAULT
-    )
-    base_model.fc = nn.Linear(base_model.fc.in_features, len(classes))
-    if is_retraining:
-        state = torch.load(checkpoint_file, map_location="cpu", weights_only=True)
-        base_model.load_state_dict(state)
-    model = nn.DataParallel(base_model) if gpu_count > 1 else base_model
-    model = model.to(device)
-
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-4)
-    loss_function = nn.CrossEntropyLoss()
-    started = time.perf_counter()
-    for epoch in range(epochs):
-        model.train()
-        total_loss = 0.0
-        for images, labels in train_loader:
-            images = images.to(device, non_blocking=True)
-            labels = labels.to(device, non_blocking=True)
-            optimizer.zero_grad(set_to_none=True)
-            loss = loss_function(model(images), labels)
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item()
-        average_loss = total_loss / max(1, len(train_loader))
-        print(f"Epoch {epoch + 1}/{epochs} - loss: {average_loss:.4f}")
-
-    accuracy = evaluate(model, test_loader, device)
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    elapsed_minutes = round((time.perf_counter() - started) / 60, 2)
-
-    unwrapped_model = model.module if isinstance(model, nn.DataParallel) else model
-    torch.save(unwrapped_model.state_dict(), OUTPUT_ROOT / "model.pt")
-    (OUTPUT_ROOT / "classes.json").write_text(
-        json.dumps(classes, indent=2), encoding="utf-8"
-    )
-
-    previous_metrics = {}
-    if old_metrics_file is not None:
-        previous_metrics = json.loads(old_metrics_file.read_text(encoding="utf-8"))
-    metrics = {
-        "accuracy": round(accuracy, 6),
-        "model_version": os.environ.get(
-            "MODEL_VERSION", f"kaggle-{int(time.time())}"
-        ),
-        "trained_on_batch": batch_file.stem if batch_file else "none",
-        "gpus": previous_metrics.get("gpus", gpu_count),
-        "train_minutes": previous_metrics.get("train_minutes", elapsed_minutes),
-        "student_id": STUDENT_ID,
-    }
-    (OUTPUT_ROOT / "metrics.json").write_text(
-        json.dumps(metrics, indent=2), encoding="utf-8"
-    )
-    print(f"Test top-1 accuracy: {metrics['accuracy']:.4f}")
-    print(f"Saved outputs under {OUTPUT_ROOT}")
+    acc = evaluate(model, make_loader(test_items, eval_tf, img_dir, n_gpus, False, bs=128), n_gpus)
+    print('TEST ACCURACY:', acc, flush=True)
+    if first or not prev:
+        gpus, train_minutes = n_gpus, minutes
+    else:   # keep the values of the first full training run
+        old = json.load(open(prev[-1])); gpus, train_minutes = old['gpus'], old['train_minutes']
+    metrics = {'accuracy': acc, 'model_version': 'build-0' if first else 'pending',
+               'trained_on_batch': batch_name, 'gpus': gpus, 'train_minutes': train_minutes,
+               'student_id': STUDENT_ID, 'img_size': IMG_SIZE, 'classes': classes}
+    json.dump(metrics, open(OUTDIR / 'metrics.json', 'w'))
+    torch.save(model.state_dict(), OUTDIR / 'model.pt')
+    if first and not QUICK_TEST:   # 200 test images to check /predict later
+        sdir = OUTDIR / 'sample200'; sdir.mkdir(exist_ok=True)
+        for iid in random.Random(1).sample(test_ids, 200):
+            shutil.copy(img_dir / (iid + '.jpg'), sdir / (iid.replace('/', '__') + '.jpg'))
+    print('DONE. training minutes:', minutes, flush=True)
 
 
 if __name__ == "__main__":

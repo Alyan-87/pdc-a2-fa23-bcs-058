@@ -4,9 +4,10 @@ Student ID: `FA23-BCS-058`
 
 Docker Hub image: `aliyan87/fa23-bcs-058-food101`
 
-This repository contains the assignment split script, Kaggle training entry point,
-Flask inference API, and Jenkins retraining script. Food-101 images stay on Kaggle;
-the repository and batch CSVs contain image IDs and labels only.
+This repository contains the assignment split script, the successful Kaggle
+training notebook snapshot, a Flask inference API, and Jenkins retraining
+automation. Food-101 images stay on Kaggle; the repository and batch CSVs contain
+image IDs and labels only.
 
 ## Files
 
@@ -14,8 +15,9 @@ the repository and batch CSVs contain image IDs and labels only.
 config/fa23-bcs-058.json   Instructor-provided split configuration
 split.py                   Unmodified assignment split script
 data/                      Batch CSVs pushed by Jenkins/grader
-kaggle/train.py            Initial training and 5-epoch retraining entry point
-kaggle/kernel-metadata.json Kaggle kernel template; replace the marked slugs
+kaggle/Food101_Training_Notebook.ipynb  Snapshot of the successful Kaggle notebook
+kaggle/train.py            Standalone training equivalent for the notebook
+kaggle/kernel-metadata.json Kaggle notebook metadata for Jenkins retraining
 app/main.py                /accuracy and /predict API
 Dockerfile                 CPU inference image
 jenkins/retrain.sh         Freestyle job build script
@@ -23,45 +25,53 @@ jenkins/retrain.sh         Freestyle job build script
 
 ## Kaggle preparation
 
-1. Add `dansbecker/food-101` to a Kaggle Notebook and enable internet and T4 x2.
-2. Run the exact split script against the Food-101 root that contains `meta/` and
-   `images/`. Your known Food-101 root is:
-   `/kaggle/input/datasets/dansbecker/food-101/food-101/food-101`.
-3. Keep the generated `train.txt` and `test.txt` together in a private Kaggle
-   splits dataset. Do not train on `test.txt` or the instructor-reserved 10%.
-4. Create private Kaggle datasets for batches and checkpoints. Add their actual
-   `owner/slug` values to `kaggle/kernel-metadata.json` and the environment
-   variables listed in `jenkins/retrain.sh`.
-5. In `kaggle/train.py`, set the three dataset slug constants to the same actual
-   values. The kernel requires `train.txt`, `test.txt`, and the current batch CSV
-   through Kaggle dataset inputs.
-6. Push the kernel with the Kaggle CLI. Check `kaggle kernels push --help` and
-   use its supported T4 x2 accelerator option. Do not guess the option.
-7. Download the first run's `model.pt`, `metrics.json`, and `classes.json` with
-   `kaggle kernels output`. Keep these generated artifacts out of Git.
+The private Kaggle notebook completed **version 3** with a ResNet-50 trained for
+16 epochs. Its reported test accuracy is `0.8396039604` (83.96%), using 2 Tesla
+T4 GPUs and 70.2 training minutes. The exact notebook export is stored at
+`kaggle/Food101_Training_Notebook.ipynb`; it is a snapshot and does not change
+the notebook saved on Kaggle.
 
-The training script detects whether a checkpoint exists. Without one it uses
-ImageNet-pretrained ResNet-50 weights and trains for 15 epochs. With one it trains
-for 5 epochs on the new batch plus 30,000 randomly selected IDs from `train.txt`.
-It evaluates only on `test.txt`.
+The notebook uses `dansbecker/food-101`, `food101-batches`, and `food101-ckpt`.
+It locates `split_train.txt` and `split_test.txt` among the attached inputs,
+trains on 70,700 IDs, and evaluates on 20,200 IDs. Keep the instructor-reserved
+10% unused. The private dataset IDs in `kaggle/kernel-metadata.json` and Jenkins
+must match the datasets in your Kaggle account.
+
+The notebook writes `model.pt` and `metrics.json` to `/kaggle/working`.
+`metrics.json` includes the ordered 101-class list used by the model, so a
+separate `classes.json` is not required. The optional `sample200/` folder holds
+test images for checking `/predict`. The downloaded model and metrics are
+ignored by Git; place them in the repository root before building the image.
 
 ## Local API and Docker
 
-The Docker build expects the following generated files at the repository root:
-`model.pt`, `metrics.json`, and `classes.json`. Copy them from Kaggle output before
-building:
+The Docker build expects the Kaggle outputs `model.pt` and `metrics.json` at the
+repository root. Run these commands in PowerShell from the repository root:
 
-```bash
+```powershell
+kaggle kernels output muhammadalyanmaqsood/notebookc9f40245cb -p .
 docker build -t aliyan87/fa23-bcs-058-food101:latest .
+docker login
 docker push aliyan87/fa23-bcs-058-food101:latest
 docker tag aliyan87/fa23-bcs-058-food101:latest aliyan87/fa23-bcs-058-food101:build-1
 docker push aliyan87/fa23-bcs-058-food101:build-1
+docker run -d --name food101 -p 8000:8000 aliyan87/fa23-bcs-058-food101:latest
+```
+
+The `/accuracy` endpoint returns the Kaggle metrics. `/predict` accepts a
+multipart image upload in the field named `image`. If the optional `sample200`
+folder was included in the Kaggle output, select one sample and test it:
+
+```powershell
+curl.exe http://localhost:8000/accuracy
+$sample = Get-ChildItem .\sample200\*.jpg | Select-Object -First 1
+curl.exe -X POST -F "image=@$($sample.FullName)" http://localhost:8000/predict
 ```
 
 Run the app on the VM:
 
 ```bash
-docker run -d --name food101 --restart always -p 8000:8000 \
+docker run -d --name food101 --restart unless-stopped -p 8000:8000 \
   aliyan87/fa23-bcs-058-food101:latest
 ```
 
@@ -69,10 +79,27 @@ docker run -d --name food101 --restart always -p 8000:8000 \
 
 Create a Freestyle job using this repository, enable **GitHub hook trigger for
 GITScm polling**, and add `jenkins/retrain.sh` as an Execute shell build step.
-Store Kaggle and Docker Hub credentials in Jenkins Credentials, never in this
-repository or the script. Configure all environment values documented at the top
-of `jenkins/retrain.sh`, including the verified Kaggle accelerator option.
-Configure Git checkout to fetch at least two commits so `HEAD~1` is available.
+Bind `KAGGLE_JSON_FILE` to a Jenkins **File** credential containing Kaggle's
+`kaggle.json`, and bind `DOCKERHUB_USR` and `DOCKERHUB_PSW` to Docker Hub
+credentials. Set the following job environment variables to the IDs in your
+Kaggle account:
+
+```text
+KAGGLE_BATCH_DATASET=muhammadalyanmaqsood/food101-batches
+KAGGLE_CHECKPOINT_DATASET=muhammadalyanmaqsood/food101-ckpt
+KAGGLE_KERNEL_ID=muhammadalyanmaqsood/notebookc9f40245cb
+DOCKER_IMAGE=aliyan87/fa23-bcs-058-food101
+```
+
+The Kaggle slugs above are the values currently recorded in
+`kaggle/kernel-metadata.json`; verify they match the private datasets and
+notebook visible in your account before enabling the job. Set `APP_URL` to the
+deployed API base URL if Jenkins cannot reach it at `http://127.0.0.1:8000`.
+Before pushing a new run, the script pulls the existing kernel and stops unless
+its code cells and relevant metadata match the repository snapshot. It then
+downloads the two output artifacts, compares candidate accuracy with the
+deployed model, and builds, pushes, and deploys the image. Configure Git
+checkout to fetch at least two commits so `HEAD~1` is available.
 
 The assignment requires the webhook
 `http://<your-public-ip>:8080/github-webhook/` and anonymous Jenkins read access.

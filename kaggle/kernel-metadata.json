@@ -1,17 +1,17 @@
 {
-  "id": "<kaggle-username>/fa23-bcs-058-food101",
-  "title": "FA23-BCS-058 Food-101 training",
-  "code_file": "train.py",
+  "id": "muhammadalyanmaqsood/notebookc9f40245cb",
+  "title": "Food-101 training notebook (FA23-BCS-058)",
+  "code_file": "Food101_Training_Notebook.ipynb",
   "language": "python",
-  "kernel_type": "script",
+  "kernel_type": "notebook",
   "is_private": true,
   "enable_gpu": true,
   "enable_internet": true,
+  "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [
     "dansbecker/food-101",
-    "<kaggle-username>/<splits-dataset-slug>",
-    "<kaggle-username>/<batch-dataset-slug>",
-    "<kaggle-username>/<checkpoint-dataset-slug>"
+    "muhammadalyanmaqsood/food101-batches",
+    "muhammadalyanmaqsood/food101-ckpt"
   ],
   "competition_sources": [],
   "kernel_sources": [],
