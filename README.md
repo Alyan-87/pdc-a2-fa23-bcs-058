@@ -79,10 +79,11 @@ docker run -d --name food101 --restart unless-stopped -p 8000:8000 \
 
 Create a Freestyle job using this repository, enable **GitHub hook trigger for
 GITScm polling**, and add `jenkins/retrain.sh` as an Execute shell build step.
-Bind `KAGGLE_JSON_FILE` to a Jenkins **File** credential containing Kaggle's
-`kaggle.json`, and bind `DOCKERHUB_USR` and `DOCKERHUB_PSW` to Docker Hub
-credentials. Set the following job environment variables to the IDs in your
-Kaggle account:
+For a current Kaggle API token, bind it as a Jenkins **Secret text** credential
+to `KAGGLE_API_TOKEN`. For legacy Kaggle credentials, bind `KAGGLE_JSON_FILE`
+to a **Secret file** credential containing `kaggle.json`. Bind the Docker Hub
+username and access token as `DOCKERHUB_USR` and `DOCKERHUB_PSW`. Set the
+following job environment variables to the IDs in your Kaggle account:
 
 ```text
 KAGGLE_BATCH_DATASET=muhammadalyanmaqsood/food101-batches

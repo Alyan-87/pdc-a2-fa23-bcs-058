@@ -19,8 +19,8 @@ if [ -n "${KAGGLE_JSON_FILE:-}" ]; then
     install -m 600 "$KAGGLE_JSON_FILE" "$HOME/.kaggle/kaggle.json"
 fi
 
-if [ ! -f "$HOME/.kaggle/kaggle.json" ]; then
-    echo "Missing $HOME/.kaggle/kaggle.json; bind the Kaggle credential in Jenkins."
+if [ -z "${KAGGLE_API_TOKEN:-}" ] && [ ! -f "$HOME/.kaggle/kaggle.json" ]; then
+    echo "Missing Kaggle credentials; bind KAGGLE_API_TOKEN as a secret or KAGGLE_JSON_FILE as a secret file."
     exit 1
 fi
 
