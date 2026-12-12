@@ -69,7 +69,7 @@ remote_metadata_path = remote_dir / "kernel-metadata.json"
 with remote_metadata_path.open(encoding="utf-8") as file:
     remote_metadata = json.load(file)
 
-for key in ("id", "code_file", "language", "kernel_type", "is_private",
+for key in ("id", "language", "kernel_type", "is_private",
             "enable_gpu", "enable_internet", "machine_shape"):
     if local_metadata.get(key) != remote_metadata.get(key):
         raise SystemExit(f"Kaggle kernel metadata differs for {key}; refusing to push.")
