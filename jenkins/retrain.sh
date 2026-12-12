@@ -50,7 +50,7 @@ checkpoint_dir="$tmp_root/checkpoint"
 remote_dir="$tmp_root/remote-kernel"
 mkdir -p "$batch_dir" "$output_dir" "$checkpoint_dir" "$remote_dir"
 
-kaggle kernels pull "$KAGGLE_KERNEL_ID" -p "$remote_dir"
+kaggle kernels pull "$KAGGLE_KERNEL_ID" -p "$remote_dir" --metadata
 python3 - "$remote_dir" kaggle/kernel-metadata.json "$KAGGLE_KERNEL_ID" \
     "$KAGGLE_BATCH_DATASET" "$KAGGLE_CHECKPOINT_DATASET" <<'PY'
 import json
@@ -78,7 +78,13 @@ for key in ("dataset_sources", "competition_sources", "kernel_sources", "model_s
         raise SystemExit(f"Kaggle kernel metadata differs for {key}; refusing to push.")
 
 local_notebook = Path("kaggle") / local_metadata["code_file"]
-remote_notebook = remote_dir / remote_metadata["code_file"]
+remote_notebooks = sorted(remote_dir.glob("*.ipynb"))
+if len(remote_notebooks) != 1:
+    count = len(remote_notebooks)
+    raise SystemExit(
+        f"Expected exactly one downloaded notebook, found {count}."
+    )
+remote_notebook = remote_notebooks[0]
 def code_cells(path):
     with path.open(encoding="utf-8") as file:
         notebook = json.load(file)

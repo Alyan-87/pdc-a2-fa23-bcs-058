@@ -96,8 +96,10 @@ The Kaggle slugs above are the values currently recorded in
 `kaggle/kernel-metadata.json`; verify they match the private datasets and
 notebook visible in your account before enabling the job. Set `APP_URL` to the
 deployed API base URL if Jenkins cannot reach it at `http://127.0.0.1:8000`.
-Before pushing a new run, the script pulls the existing kernel and stops unless
-its code cells and relevant metadata match the repository snapshot. It then
+Before pushing a new run, the script pulls the existing kernel and its metadata,
+then stops unless its code cells and relevant metadata match the repository
+snapshot. It compares the single downloaded notebook because Kaggle names that
+file after the kernel slug rather than the metadata `code_file`. It then
 downloads the two output artifacts, compares candidate accuracy with the
 deployed model, and builds, pushes, and deploys the image. Configure Git
 checkout to fetch at least two commits so `HEAD~1` is available.
