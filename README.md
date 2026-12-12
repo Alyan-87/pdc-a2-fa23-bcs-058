@@ -106,9 +106,11 @@ then stops unless its code cells and relevant metadata match the repository
 snapshot. It compares the single downloaded notebook because Kaggle names that
 file after the kernel slug and rewrites its metadata `code_file`; the script
 validates notebook contents instead of requiring those filenames to match. It
-then downloads the two output artifacts, compares candidate accuracy with the
-deployed model, and builds, pushes, and deploys the image. Configure Git checkout
-to fetch at least two commits so `HEAD~1` is available.
+removes old batch CSVs from the temporary dataset payload before adding the
+changed CSV, so the notebook retrains on this build's batch while preserving
+the split lists. It then downloads the two output artifacts, compares candidate
+accuracy with the deployed model, and builds, pushes, and deploys the image.
+Configure Git checkout to fetch at least two commits so `HEAD~1` is available.
 
 The assignment requires the webhook
 `http://<your-public-ip>:8080/github-webhook/` and anonymous Jenkins read access.

@@ -99,6 +99,7 @@ if code_cells(local_notebook) != code_cells(remote_notebook):
 PY
 
 kaggle datasets download "$KAGGLE_BATCH_DATASET" -p "$batch_dir" --unzip
+find "$batch_dir" -type f -name 'batch_*.csv' -delete
 cp "$batch_file" "$batch_dir/"
 
 cat > "$batch_dir/dataset-metadata.json" <<EOF
