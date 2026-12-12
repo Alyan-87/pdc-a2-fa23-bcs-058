@@ -124,7 +124,7 @@ done
 
 kaggle kernels push -p kaggle/
 
-kernel_deadline=$(( $(date +%s) + 2400 ))
+kernel_deadline=$(( $(date +%s) + 5400 ))
 while :; do
     kernel_status=$(kaggle kernels status "$KAGGLE_KERNEL_ID")
     printf '%s\n' "$kernel_status"
@@ -136,7 +136,7 @@ while :; do
         break
     fi
     if [ "$(date +%s)" -ge "$kernel_deadline" ]; then
-        echo "Timed out waiting for Kaggle training (40 minutes)."
+        echo "Timed out waiting for Kaggle training (90 minutes)."
         exit 1
     fi
     sleep 30
