@@ -25,18 +25,18 @@ RESIZE = round(IMG_SIZE * 256 / 224)
 
 
 def find_food():
-    """Find the folder that contains both images/ and meta/ (the Food-101 dataset)."""
+    """Find the real Food-101 folder and ignore junk __MACOSX folders."""
     for root, dirs, files in os.walk(IN):
-        if 'images' in dirs and 'meta' in dirs:
+        if 'images' in dirs and (Path(root) / 'meta' / 'classes.txt').exists():
             return Path(root)
-        dirs[:] = [d for d in dirs if d != 'images']
+        dirs[:] = [d for d in dirs if d not in ('images', '__MACOSX')]
     raise SystemExit('Food-101 not found under /kaggle/input. Did you add dansbecker/food-101 as input?')
 
 
 def find_all(pattern):
     hits = []
     for root, dirs, files in os.walk(IN):
-        dirs[:] = [d for d in dirs if d not in ('images', 'meta')]
+        dirs[:] = [d for d in dirs if d not in ('images', 'meta', '__MACOSX')]
         hits += [Path(root) / f for f in files if fnmatch(f, pattern)]
     return sorted(hits)
 

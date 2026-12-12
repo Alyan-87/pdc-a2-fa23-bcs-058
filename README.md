@@ -28,14 +28,16 @@ jenkins/retrain.sh         Freestyle job build script
 
 The private Kaggle notebook completed **version 3** with a ResNet-50 trained for
 16 epochs. Its reported test accuracy is `0.8396039604` (83.96%), using 2 Tesla
-T4 GPUs and 70.2 training minutes. The exact notebook export is stored at
-`kaggle/Food101_Training_Notebook.ipynb`; it is a snapshot and does not change
-the notebook saved on Kaggle.
+T4 GPUs and 70.2 training minutes. The notebook code snapshot is stored at
+`kaggle/Food101_Training_Notebook.ipynb`; its code cells mirror the current
+Kaggle notebook, while Kaggle-only metadata and execution outputs stay out of
+Git. It is a snapshot and does not change the notebook saved on Kaggle.
 
 The notebook uses `dansbecker/food-101`, `food101-batches`, and `food101-ckpt`.
-It locates `split_train.txt` and `split_test.txt` among the attached inputs,
-trains on 70,700 IDs, and evaluates on 20,200 IDs. Keep the instructor-reserved
-10% unused. The exact ID lists used are included in
+It locates Food-101 by its `meta/classes.txt` file and skips `__MACOSX` archive
+folders while searching. It also locates `split_train.txt` and `split_test.txt`
+among the attached inputs, trains on 70,700 IDs, and evaluates on 20,200 IDs.
+Keep the instructor-reserved 10% unused. The exact ID lists used are included in
 `kaggle/splits/split_train.txt` and `kaggle/splits/split_test.txt`; keep these
 files in the private `food101-batches` dataset so the notebook can find them.
 Jenkins preserves them when it versions that dataset with a new batch CSV. The
